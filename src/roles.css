@@ -74,6 +74,20 @@ a.button {
     radial-gradient(circle at 0% 60%, #fff0f4 0, transparent 35%),
     #fffafa;
 }
+/* Pinned to the top while the page scrolls, like the customer, rider and admin headers.
+   The bar spans the full width so content never shows beside the centred nav. */
+.landing-header {
+  position: sticky;
+  z-index: 50;
+  top: 0;
+  border-bottom: 1px solid var(--line);
+  background: #fffafae6;
+  backdrop-filter: blur(14px);
+}
+/* "Portals", "How it works" and "Install" jump links stop below the pinned header. */
+.landing section[id] {
+  scroll-margin-top: 96px;
+}
 .landing-nav {
   display: flex;
   align-items: center;

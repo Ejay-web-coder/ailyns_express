@@ -72,26 +72,28 @@ export function Landing({ onChoose }: { onChoose: (role: Role) => void }) {
   };
   return (
     <main className="landing">
-      <header className="landing-nav content-width">
-        <Logo />
-        <nav>
-          <a href="#portals">Portals</a>
-          <a href="#how">How it works</a>
-          {!installed && (
-            <button
-              className="button button-soft nav-install"
-              onClick={() => void install()}
-              aria-label="Install app"
-              title="Install the Ailyn's Express app"
-            >
-              <Icon name="download" size={18} />
-              <span>Install app</span>
+      <header className="landing-header">
+        <div className="landing-nav content-width">
+          <Logo />
+          <nav>
+            <a href="#portals">Portals</a>
+            <a href="#how">How it works</a>
+            {!installed && (
+              <button
+                className="button button-soft nav-install"
+                onClick={() => void install()}
+                aria-label="Install app"
+                title="Install the Ailyn's Express app"
+              >
+                <Icon name="download" size={18} />
+                <span>Install app</span>
+              </button>
+            )}
+            <button className="button button-primary" onClick={() => onChoose("customer")}>
+              Order now
             </button>
-          )}
-          <button className="button button-primary" onClick={() => onChoose("customer")}>
-            Order now
-          </button>
-        </nav>
+          </nav>
+        </div>
       </header>
 
       <section className="landing-hero content-width">
