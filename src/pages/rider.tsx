@@ -29,6 +29,7 @@ import { formatKm } from "../lib/fees";
 import { collectText } from "../lib/gcash";
 import { RiderFeedback, RiderRatingTag } from "../components/Reviews";
 import { formatRating } from "../lib/reviews";
+import { barangayOf } from "../lib/address";
 
 type Tab = "jobs" | "active" | "history" | "profile";
 const LOCATION_INTERVAL_MS = 10_000;
@@ -598,7 +599,7 @@ function RiderHistory({
               </div>
               <span>
                 {order.customer_name}
-                <small>{order.city}</small>
+                <small>{barangayOf(order.address) || order.city}</small>
               </span>
               <Status value={statusLabel[order.status]} />
               <b>{order.status === "delivered" ? `+${money(Number(order.delivery_fee))}` : "—"}</b>

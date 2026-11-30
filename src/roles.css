@@ -472,6 +472,16 @@ a.button {
 .field-grid.single {
   grid-template-columns: 1fr;
 }
+.field-grid select:focus {
+  border-color: var(--pink);
+  box-shadow: 0 0 0 3px #e9296812;
+}
+/* "(optional)" after a field's label. */
+.optional-tag {
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 500;
+}
 
 /* ------------------------------------------------------------ shared order views */
 .live-map {

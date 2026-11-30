@@ -58,6 +58,7 @@ import { LatLng, refreshStoreLocation, toLatLng, useStoreSettings } from "../lib
 import { FeeRule, describeFeeRule, feeForKm, feeRule, hasFeeRule } from "../lib/fees";
 import { DAY, LOW_STOCK, inRange, isSale, lowStock, periodRange, productSales } from "../lib/sales";
 import { AdminReports } from "./admin-reports";
+import { barangayOf } from "../lib/address";
 import { AdminVouchers } from "./admin-vouchers";
 import { AdminReviews } from "./admin-reviews";
 import { OrderReviewSummary, RiderRatingTag } from "../components/Reviews";
@@ -421,7 +422,7 @@ function orderNotice(order: Order, ev: OrderEvent, profileById: Map<string, Prof
     return { ...base, icon: "alert", tone: "bad", title: `${code} needs a new rider`, text: `${who} released the delivery` };
   }
   if (note === "Rider accepted the delivery") {
-    return { ...base, icon: "bike", tone: "info", title: `Rider accepted ${code}`, text: `${who} will deliver to ${order.city}` };
+    return { ...base, icon: "bike", tone: "info", title: `Rider accepted ${code}`, text: `${who} will deliver to ${barangayOf(order.address) || order.city}` };
   }
   if (ev.status === "out_for_delivery") {
     return { ...base, icon: "bike", tone: "info", title: `${code} is out for delivery`, text: `${who} picked up the order` };
@@ -1065,7 +1066,8 @@ function AdminOrders({
       !q ||
       o.code.toLowerCase().includes(q) ||
       o.customer_name.toLowerCase().includes(q) ||
-      o.city.toLowerCase().includes(q),
+      o.city.toLowerCase().includes(q) ||
+      o.address.toLowerCase().includes(q),
   );
   const unassigned = (o: Order) => !o.rider_id && ["confirmed", "preparing", "ready"].includes(o.status);
   const toCheck = (o: Order) => o.payment_status === "submitted" && o.status !== "cancelled";
@@ -1100,7 +1102,7 @@ function AdminOrders({
         </button>
       </div>
       <div className="admin-filters">
-        <SearchBar placeholder="Search order #, customer or city..." value={search} onChange={setSearch} />
+        <SearchBar placeholder="Search order #, customer or barangay..." value={search} onChange={setSearch} />
       </div>
       <div className="order-tabs">
         {tabs.map(([id, label, count]) => (

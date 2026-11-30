@@ -54,6 +54,15 @@ import { canReview, countLabel } from "../lib/reviews";
 import { paymentLabel, paymentState } from "../lib/gcash";
 import { LocationPicker } from "../components/Maps";
 import { LatLng, geocodeOrderAddress, toLatLng, useGeocodedAddress, useStoreSettings } from "../lib/geo";
+import {
+  BARANGAYS,
+  DELIVERY_CITY,
+  DELIVERY_PROVINCE,
+  DeliveryAddress,
+  barangayOf,
+  mamburaoAddress,
+  splitAddress,
+} from "../lib/address";
 import { describeFeeRule, feeRule, formatKm, hasFeeRule, useDeliveryQuote } from "../lib/fees";
 import {
   WELCOME_DISCOUNT,
@@ -72,7 +81,54 @@ const priceRanges = [
   { id: "over200", label: "₱200 and up", min: 200, max: Infinity },
 ] as const;
 
-type SavedAddress = { address: string; city: string; province: string };
+type SavedAddress = DeliveryAddress;
+
+/** "Poblacion 2, Mamburao" for the header and product pages, or just the town before a barangay is picked. */
+const deliverToLabel = (a: SavedAddress) => {
+  const barangay = barangayOf(a.address);
+  return barangay ? `${barangay}, ${DELIVERY_CITY}` : DELIVERY_CITY;
+};
+
+/**
+ * The delivery address fields: a barangay (required) and the street (optional). There's no city or
+ * province to fill in because Ailyn's only delivers within Mamburao, Occidental Mindoro.
+ */
+function AddressFields({ address, onChange }: { address: string; onChange?: () => void }) {
+  const { street, barangay } = splitAddress(address);
+  return (
+    <>
+      <label>
+        Barangay
+        <select name="barangay" defaultValue={barangay} required onChange={onChange}>
+          <option value="" disabled>
+            Choose your barangay
+          </option>
+          {BARANGAYS.map((b) => (
+            <option key={b} value={b}>
+              {b}
+            </option>
+          ))}
+        </select>
+      </label>
+      <label>
+        <span>
+          Street and house number <small className="optional-tag">(optional)</small>
+        </span>
+        <input
+          name="street"
+          defaultValue={street}
+          autoComplete="street-address"
+          placeholder="e.g. 23 Rizal Street"
+          onBlur={onChange}
+        />
+      </label>
+    </>
+  );
+}
+
+/** Reads the barangay and street fields of a form into a Mamburao address. */
+const addressFromForm = (data: FormData) =>
+  mamburaoAddress(String(data.get("street") ?? ""), String(data.get("barangay") ?? ""));
 
 const readJson = <T,>(key: string, fallback: T): T => {
   try {
@@ -118,11 +174,16 @@ export function CustomerApp({
   // Vouchers running today (RLS hides coupons and other days). null: vouchers aren't set up yet.
   const [vouchers, setVouchers] = useState<Voucher[] | null>(null);
   // The saved address lives on the profile (all devices); localStorage is only a fallback.
-  const [address, setAddress] = useState<SavedAddress>(() =>
-    profile.address
+  const [address, setAddress] = useState<SavedAddress>(() => {
+    const saved = profile.address
       ? { address: profile.address, city: profile.city ?? "", province: profile.province ?? "" }
-      : readJson(addressKey, { address: "", city: "San Fernando", province: "Pampanga" }),
-  );
+      : readJson<SavedAddress | null>(addressKey, null);
+    // An address saved outside Mamburao (from before delivery was limited to it) is dropped.
+    if (!saved?.address || (saved.city.trim() && saved.city.trim().toLowerCase() !== DELIVERY_CITY.toLowerCase())) {
+      return mamburaoAddress("", "");
+    }
+    return { ...saved, city: DELIVERY_CITY, province: DELIVERY_PROVINCE };
+  });
 
   const loadProducts = useCallback(() => {
     fetchProducts()
@@ -258,7 +319,7 @@ export function CustomerApp({
         navigate={navigate}
         cartCount={cartCount}
         profile={profile}
-        city={address.city}
+        city={deliverToLabel(address)}
         onChat={() => setChatOpen(true)}
         onNotifications={() =>
           activeOrders.length
@@ -305,7 +366,7 @@ export function CustomerApp({
             product={liveSelected}
             addToCart={addToCart}
             navigate={navigate}
-            city={address.city}
+            city={deliverToLabel(address)}
           />
         )}
         {page === "cart" && (
@@ -1146,10 +1207,11 @@ export function Checkout({
   // The delivery fee follows the drop-off: the pin when there is one, else the typed address
   // looked up on the map (re-read when the customer leaves an address field).
   const [typed, setTyped] = useState<SavedAddress>(address);
-  const looked = useGeocodedAddress(typed);
+  // Nothing is looked up until a barangay is chosen; the street alone isn't enough.
+  const hasTypedAddress = !!barangayOf(typed.address);
+  const looked = useGeocodedAddress(hasTypedAddress ? typed : null);
   const dropPoint: LatLng | null = pin ?? looked.point;
   const quote = useDeliveryQuote(dropPoint);
-  const hasTypedAddress = !!typed.address.trim() && !!typed.city.trim();
   const fee = quote.status === "ready" || quote.status === "flat" ? quote.fee : null;
 
   // Voucher or coupon. Checked by the database when applied and again when the order is placed;
@@ -1197,7 +1259,7 @@ export function Checkout({
   const readTyped = (): SavedAddress => {
     const form = formRef.current;
     const field = (name: string) => String((form?.elements.namedItem(name) as HTMLInputElement | null)?.value ?? "");
-    return { address: field("address"), city: field("city"), province: field("province") };
+    return mamburaoAddress(field("street"), field("barangay"));
   };
   const sameAddress = (a: SavedAddress, b: SavedAddress) =>
     a.address.trim() === b.address.trim() && a.city.trim() === b.city.trim() && a.province.trim() === b.province.trim();
@@ -1213,7 +1275,7 @@ export function Checkout({
     setPicking(true);
     // Centre the map on the typed address while GPS (or the customer's tap) sets the pin.
     const typedNow = readTyped();
-    if (typedNow.address.trim() && typedNow.city.trim()) {
+    if (barangayOf(typedNow.address)) {
       void geocodeOrderAddress(typedNow).then((point) => point && setPinHint(point));
     }
   };
@@ -1240,9 +1302,7 @@ export function Checkout({
       name: String(data.get("name") ?? ""),
       phone: String(data.get("phone") ?? ""),
       email: String(data.get("email") ?? ""),
-      address: String(data.get("address") ?? ""),
-      city: String(data.get("city") ?? ""),
-      province: String(data.get("province") ?? ""),
+      ...addressFromForm(data),
       notes: String(data.get("notes") ?? ""),
       payment,
     };
@@ -1261,7 +1321,7 @@ export function Checkout({
       setError(
         hasTypedAddress
           ? "We couldn't find your address on the map. Pin your location so we can work out the delivery fee."
-          : "Enter your address or pin your location so we can work out the delivery fee.",
+          : "Choose your barangay or pin your location so we can work out the delivery fee.",
       );
       if (!picking) openPicker();
       return;
@@ -1331,40 +1391,13 @@ export function Checkout({
               <span>2</span>
               <div>
                 <h2>Delivery address</h2>
-                <p>Confirm where you'd like us to deliver.</p>
+                <p>
+                  We deliver anywhere in {DELIVERY_CITY}, {DELIVERY_PROVINCE}.
+                </p>
               </div>
             </div>
             <div className="field-grid">
-              <label className="full-field">
-                Street and house number
-                <input
-                  name="address"
-                  defaultValue={address.address}
-                  required
-                  autoComplete="street-address"
-                  placeholder="23 Mabini Street, Barangay Dolores"
-                  onBlur={syncTyped}
-                />
-              </label>
-              <label>
-                City
-                <input
-                  name="city"
-                  defaultValue={address.city}
-                  required
-                  autoComplete="address-level2"
-                  onBlur={syncTyped}
-                />
-              </label>
-              <label>
-                Province
-                <input
-                  name="province"
-                  defaultValue={address.province}
-                  autoComplete="address-level1"
-                  onBlur={syncTyped}
-                />
-              </label>
+              <AddressFields address={address.address} onChange={syncTyped} />
               <label className="full-field">
                 Delivery notes
                 <textarea name="notes" placeholder="Landmark, gate color, or other helpful notes" />
@@ -1427,7 +1460,7 @@ export function Checkout({
             quote.status === "need-location" && !looked.searching
               ? hasTypedAddress
                 ? "Pin your location"
-                : "Enter your address"
+                : "Choose your barangay"
               : "Calculating…"
           }
           feeDetail={
@@ -1436,7 +1469,7 @@ export function Checkout({
                   pin
                     ? "to your pin"
                     : looked.point?.approximate
-                      ? "(estimated from your city: pin your location for the exact fee)"
+                      ? "(estimated from your barangay: pin your location for the exact fee)"
                       : "to your address"
                 } · ${describeFeeRule(quote.rule)}`
               : quote.status === "need-location" && hasTypedAddress && !looked.searching
@@ -1917,11 +1950,7 @@ export function Account({
     const data = new FormData(e.currentTarget);
     setBusy(true);
     try {
-      await persistAddress({
-        address: String(data.get("address") ?? "").trim(),
-        city: String(data.get("city") ?? "").trim(),
-        province: String(data.get("province") ?? "").trim(),
-      });
+      await persistAddress(addressFromForm(data));
       setEditing(null);
       notify("Address saved");
     } catch (err) {
@@ -1952,7 +1981,7 @@ export function Account({
           <div>
             <strong>Saved address</strong>
             <small>
-              {address.address ? `${address.address}, ${address.city}` : "Add your delivery address"}
+              {address.address ? `${address.address}, ${DELIVERY_CITY}` : "Add your delivery address"}
             </small>
           </div>
           <Icon name="arrow" />
@@ -2023,18 +2052,10 @@ export function Account({
                 </>
               ) : (
                 <>
-                  <label>
-                    Street and house number
-                    <input name="address" defaultValue={address.address} required />
-                  </label>
-                  <label>
-                    City
-                    <input name="city" defaultValue={address.city} required />
-                  </label>
-                  <label>
-                    Province
-                    <input name="province" defaultValue={address.province} />
-                  </label>
+                  <AddressFields address={address.address} />
+                  <p className="muted small-note">
+                    We deliver anywhere in {DELIVERY_CITY}, {DELIVERY_PROVINCE}.
+                  </p>
                 </>
               )}
             </div>

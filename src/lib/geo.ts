@@ -1,11 +1,12 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { fetchStoreSettings } from "./api";
 import type { Order, StoreSettings } from "./types";
+import { splitAddress } from "./address";
 
 export type LatLng = { lat: number; lng: number };
 
 /** Used only to centre an empty map. */
-export const DEFAULT_CENTER: LatLng = { lat: 15.0286, lng: 120.6898 }; // San Fernando, Pampanga
+export const DEFAULT_CENTER: LatLng = { lat: 13.2233, lng: 120.596 }; // Mamburao, Occidental Mindoro
 
 export const toLatLng = (lat: number | null | undefined, lng: number | null | undefined): LatLng | null =>
   lat != null && lng != null && Number.isFinite(lat) && Number.isFinite(lng) ? { lat, lng } : null;
@@ -154,9 +155,14 @@ export function geocodeOrderAddress(order: Pick<Order, "address" | "city" | "pro
     return hit;
   }
 
-  const afterStreet = street.split(",").slice(1).join(",").trim();
+  // The map search doesn't know alternate names like the "(Tii)" in "Fatima (Tii)".
+  const plain = (s: string) => s.replace(/\s*\([^)]*\)/g, "").trim();
+  const afterStreet = plain(street.split(",").slice(1).join(","));
+  // With no street, the address is just a barangay: the spot found is only its centre.
+  const parts = splitAddress(street);
+  const barangayOnly = !!parts.barangay && !parts.street;
   const attempts: [string, boolean][] = [
-    [`${street}, ${city}, Philippines`, false],
+    [`${plain(street)}, ${city}, Philippines`, barangayOnly],
     ...(afterStreet ? ([[`${afterStreet}, ${city}, Philippines`, true]] as [string, boolean][]) : []),
     [`${city}, Philippines`, true],
   ];
