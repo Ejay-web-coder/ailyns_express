@@ -62,6 +62,7 @@ import { barangayOf } from "../lib/address";
 import { AdminVouchers } from "./admin-vouchers";
 import { AdminReviews } from "./admin-reviews";
 import { OrderReviewSummary, RiderRatingTag } from "../components/Reviews";
+import { useTableLabels } from "../lib/tableLabels";
 
 const adminNav = [
   ["Dashboard", "dashboard"],
@@ -167,6 +168,11 @@ export function AdminApp({
     setSection(next);
     setSidebarOpen(false);
   };
+  const unapprovedRiders = riders.filter((r) => !r.rider_approved).length;
+  // Phones show the busiest sections in a bottom tab bar; "More" opens the full menu.
+  const phoneTabs = adminNav.filter(([label]) => ["Dashboard", "Orders", "Products", "Riders"].includes(label));
+  const mainRef = useRef<HTMLElement>(null);
+  useTableLabels(mainRef);
 
   return (
     <div className="admin-app">
@@ -184,9 +190,7 @@ export function AdminApp({
               <Icon name={icon} />
               <span>{label}</span>
               {label === "Orders" && pendingCount > 0 && <b className="nav-badge">{pendingCount}</b>}
-              {label === "Riders" && riders.some((r) => !r.rider_approved) && (
-                <b className="nav-badge">{riders.filter((r) => !r.rider_approved).length}</b>
-              )}
+              {label === "Riders" && unapprovedRiders > 0 && <b className="nav-badge">{unapprovedRiders}</b>}
             </button>
           ))}
         </nav>
@@ -223,7 +227,7 @@ export function AdminApp({
             <div className="admin-avatar">{initials(profile.full_name)}</div>
           </div>
         </header>
-        <main>
+        <main ref={mainRef}>
           {loading ? (
             <Spinner label="Loading operations data" />
           ) : section === "Dashboard" ? (
@@ -294,6 +298,30 @@ export function AdminApp({
           )}
         </main>
       </div>
+      <nav className="bottom-nav admin-bottom-nav" aria-label="Admin sections">
+        {phoneTabs.map(([label, icon]) => {
+          const count = label === "Orders" ? pendingCount : label === "Riders" ? unapprovedRiders : 0;
+          return (
+            <button key={label} className={section === label ? "active" : ""} onClick={() => go(label)}>
+              <span className="nav-cart">
+                <Icon name={icon} />
+                {count > 0 && <b>{count}</b>}
+              </span>
+              <span>{label}</span>
+            </button>
+          );
+        })}
+        <button
+          className={phoneTabs.some(([label]) => label === section) ? "" : "active"}
+          onClick={() => setSidebarOpen(true)}
+          aria-label="More sections"
+        >
+          <span className="nav-cart">
+            <Icon name="menu" />
+          </span>
+          <span>More</span>
+        </button>
+      </nav>
       {sidebarOpen && <button className="sidebar-scrim" aria-label="Close menu" onClick={() => setSidebarOpen(false)} />}
       {openOrder && (
         <AdminOrderModal

@@ -4,6 +4,7 @@ import App from "./App";
 import { registerServiceWorker } from "./lib/pwa";
 import "./index.css";
 import "./roles.css";
+import "./layout.css";
 
 registerServiceWorker();
 
