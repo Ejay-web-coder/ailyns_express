@@ -16,6 +16,7 @@ import {
   useDropOff,
   useStoreSettings,
 } from "../lib/geo";
+import { MAMBURAO_BOUNDARY, MAMBURAO_BOX, OUTSIDE_MAMBURAO, inMamburao } from "../lib/serviceArea";
 
 // ------------------------------------------------------------------ map basics
 
@@ -353,7 +354,38 @@ export function OrderMap({
 
 // ------------------------------------------------------------------ pin picker
 
-/** Map for choosing a point: tap the map, drag the pin, or use the device's GPS. */
+/** Greys out everything outside Mamburao and outlines the town, so customers can see where to pin. */
+function addServiceArea(map: L.Map) {
+  const world: L.LatLngTuple[] = [
+    [-89, -179],
+    [89, -179],
+    [89, 179],
+    [-89, 179],
+  ];
+  L.polygon([world, MAMBURAO_BOUNDARY], {
+    stroke: false,
+    fillColor: "#251a1e",
+    fillOpacity: 0.32,
+    interactive: false,
+  }).addTo(map);
+  L.polygon(MAMBURAO_BOUNDARY, {
+    color: "#e92968",
+    weight: 2.5,
+    opacity: 0.9,
+    dashArray: "8 6",
+    fill: false,
+    interactive: false,
+  }).addTo(map);
+  // Keep the view on Mamburao: panning stops a little past its edges.
+  map.setMaxBounds(L.latLngBounds(MAMBURAO_BOX).pad(0.15));
+  map.options.maxBoundsViscosity = 1;
+  map.setMinZoom(11);
+}
+
+/**
+ * Map for choosing a point in Mamburao: tap the map, drag the pin, or use the device's GPS.
+ * Points outside Mamburao are refused.
+ */
 export function LocationPicker({
   value,
   onChange,
@@ -376,16 +408,31 @@ export function LocationPicker({
   const onChangeRef = useRef(onChange);
   const [locating, setLocating] = useState(false);
   const [error, setError] = useState("");
+  const valueRef = useRef(value);
 
   useEffect(() => {
     onChangeRef.current = onChange;
+    valueRef.current = value;
+  });
+
+  /** Pins the point when it's in Mamburao; otherwise shows why not and returns false. */
+  const pinRef = useRef((point: LatLng, outsideMessage = OUTSIDE_MAMBURAO) => {
+    if (!inMamburao(point)) {
+      setError(outsideMessage);
+      return false;
+    }
+    setError("");
+    onChangeRef.current(point);
+    return true;
   });
 
   useEffect(() => {
     const container = el.current!;
-    const start = value ?? hint ?? DEFAULT_CENTER;
-    const map = createMap(container, start, value ? 17 : hint ? 15 : 13);
-    map.on("click", (e: L.LeafletMouseEvent) => onChangeRef.current({ lat: e.latlng.lat, lng: e.latlng.lng }));
+    const inside = (p: LatLng | null | undefined) => (p && inMamburao(p) ? p : null);
+    const start = inside(value) ?? inside(hint) ?? DEFAULT_CENTER;
+    const map = createMap(container, start, inside(value) ? 17 : inside(hint) ? 15 : 13);
+    addServiceArea(map);
+    map.on("click", (e: L.LeafletMouseEvent) => pinRef.current({ lat: e.latlng.lat, lng: e.latlng.lng }));
     mapRef.current = map;
     const observer = new ResizeObserver(() => map.invalidateSize());
     observer.observe(container);
@@ -409,7 +456,8 @@ export function LocationPicker({
       const marker = L.marker(ll(value), { icon: pinIcon(kind), draggable: true, autoPan: true }).addTo(map);
       marker.on("dragend", () => {
         const p = marker.getLatLng();
-        onChangeRef.current({ lat: p.lat, lng: p.lng });
+        // Dragged out of Mamburao: put the pin back where it was.
+        if (!pinRef.current({ lat: p.lat, lng: p.lng }) && valueRef.current) marker.setLatLng(ll(valueRef.current));
       });
       markerRef.current = marker;
     } else {
@@ -419,7 +467,7 @@ export function LocationPicker({
   }, [value?.lat, value?.lng, kind]);
 
   useEffect(() => {
-    if (!value && hint) mapRef.current?.setView(ll(hint), 15);
+    if (!value && hint && inMamburao(hint)) mapRef.current?.setView(ll(hint), 15);
   }, [hint?.lat, hint?.lng]);
 
   const locate = async () => {
@@ -427,8 +475,13 @@ export function LocationPicker({
     setError("");
     try {
       const point = await currentPosition();
-      onChangeRef.current(point);
-      mapRef.current?.setView(ll(point), 17);
+      const pinned = pinRef.current(
+        point,
+        `Your current location is outside Mamburao. We only deliver within Mamburao, Occidental Mindoro: tap the map to pin ${
+          kind === "store" ? "the store" : "your drop-off"
+        } inside the outlined area.`,
+      );
+      if (pinned) mapRef.current?.setView(ll(point), 17);
     } catch (e) {
       setError(e instanceof Error ? e.message : "Couldn't get your location.");
     } finally {
@@ -453,7 +506,7 @@ export function LocationPicker({
           {error ||
             (value
               ? `Pinned at ${value.lat.toFixed(5)}, ${value.lng.toFixed(5)}. Drag the pin or tap the map to adjust.`
-              : "Tap the map to drop the pin.")}
+              : "Tap the map inside the Mamburao outline to drop the pin.")}
         </small>
       </div>
     </div>

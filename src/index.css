@@ -673,7 +673,7 @@
   background: var(--blush);
   color: var(--pink);
 }
-.header-actions button > span {
+.header-actions > button > span {
   position: absolute;
   top: 0;
   right: -2px;
@@ -2421,9 +2421,25 @@
   color: var(--pink);
 }
 
-/* ------------------------------------------------------------ admin notifications */
+/* ------------------------------------------------------------ notifications (admin and customer) */
 .notif-wrap {
   position: relative;
+}
+/* In the customer header the bell looks like the cart and other header icons. */
+.header-actions .notif-bell {
+  width: 38px;
+  height: 38px;
+  border-radius: var(--radius-md);
+  background: transparent;
+}
+.header-actions .notif-bell[aria-expanded="true"],
+.header-actions .notif-bell:hover {
+  background: var(--blush);
+  color: var(--pink);
+}
+.header-actions .notif-bell > span {
+  top: -3px;
+  right: -3px;
 }
 .notif-bell > span {
   position: absolute;

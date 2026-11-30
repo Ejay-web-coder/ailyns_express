@@ -63,6 +63,7 @@ import { AdminVouchers } from "./admin-vouchers";
 import { AdminReviews } from "./admin-reviews";
 import { OrderReviewSummary, RiderRatingTag } from "../components/Reviews";
 import { useTableLabels } from "../lib/tableLabels";
+import { Notice, NotificationBell, timeAgo } from "../components/NotificationBell";
 
 const adminNav = [
   ["Dashboard", "dashboard"],
@@ -221,8 +222,10 @@ export function AdminApp({
             <NotificationBell
               notices={notices}
               seenKey={`ae_admin_notices_seen_${profile.id}`}
-              onOpenOrder={setOpenOrderId}
-              onGo={go}
+              onPick={(n) => (n.orderId ? setOpenOrderId(n.orderId) : n.section && go(n.section))}
+              subtitle={`Last ${NOTICE_DAYS} days`}
+              emptyText="New orders, cancellations and rider updates will show up here."
+              footer={{ label: "Go to all orders", onClick: () => go("Orders") }}
             />
             <div className="admin-avatar">{initials(profile.full_name)}</div>
           </div>
@@ -338,19 +341,6 @@ export function AdminApp({
 
 // ------------------------------------------------------------------ notifications
 
-type Notice = {
-  id: string;
-  at: string;
-  icon: string;
-  tone: "new" | "good" | "bad" | "info";
-  title: string;
-  text: string;
-  /** Opens this order when clicked… */
-  orderId?: string;
-  /** …or this admin section. */
-  section?: string;
-};
-
 const isReviewNote = (note: string | null | undefined) =>
   !!note && (note.startsWith("Customer left a review") || note.startsWith("Customer updated their review"));
 
@@ -456,132 +446,6 @@ function orderNotice(order: Order, ev: OrderEvent, profileById: Map<string, Prof
     return { ...base, icon: "bike", tone: "info", title: `${code} is out for delivery`, text: `${who} picked up the order` };
   }
   return { ...base, icon: "orders", tone: "info", title: `Order ${code} · ${statusLabel[ev.status]}`, text: note };
-}
-
-function readSeen(key: string) {
-  try {
-    return Number(localStorage.getItem(key)) || 0;
-  } catch {
-    return 0;
-  }
-}
-
-function NotificationBell({
-  notices,
-  seenKey,
-  onOpenOrder,
-  onGo,
-}: {
-  notices: Notice[];
-  /** localStorage key for when this admin last opened the list. */
-  seenKey: string;
-  onOpenOrder: (orderId: string) => void;
-  onGo: (section: string) => void;
-}) {
-  const [open, setOpen] = useState(false);
-  const [seenAt, setSeenAt] = useState(() => readSeen(seenKey));
-  // Items newer than this stay highlighted while the list is open, even though opening marks them read.
-  const [freshSince, setFreshSince] = useState(seenAt);
-  const wrap = useRef<HTMLDivElement>(null);
-  const unread = notices.filter((n) => time(n.at) > seenAt).length;
-
-  const markSeen = useCallback(() => {
-    const now = Date.now();
-    setSeenAt(now);
-    try {
-      localStorage.setItem(seenKey, String(now));
-    } catch {
-      // private mode etc.: unread counts just won't survive a reload
-    }
-  }, [seenKey]);
-
-  const close = useCallback(() => {
-    setOpen(false);
-    markSeen();
-  }, [markSeen]);
-
-  const toggle = () => {
-    if (open) return close();
-    setFreshSince(seenAt);
-    markSeen();
-    setOpen(true);
-  };
-
-  useEffect(() => {
-    if (!open) return;
-    const onDown = (e: MouseEvent) => {
-      if (!wrap.current?.contains(e.target as Node)) close();
-    };
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && close();
-    document.addEventListener("mousedown", onDown);
-    document.addEventListener("keydown", onKey);
-    return () => {
-      document.removeEventListener("mousedown", onDown);
-      document.removeEventListener("keydown", onKey);
-    };
-  }, [open, close]);
-
-  const pick = (n: Notice) => {
-    close();
-    if (n.orderId) onOpenOrder(n.orderId);
-    else if (n.section) onGo(n.section);
-  };
-
-  return (
-    <div className="notif-wrap" ref={wrap}>
-      <button
-        className="notif-bell"
-        aria-label={unread ? `Notifications, ${unread} new` : "Notifications"}
-        aria-expanded={open}
-        aria-haspopup="dialog"
-        onClick={toggle}
-      >
-        <Icon name="bell" />
-        {unread > 0 && <span>{unread > 9 ? "9+" : unread}</span>}
-      </button>
-      {open && (
-        <section className="notif-panel" role="dialog" aria-label="Notifications">
-          <div className="notif-head">
-            <strong>Notifications</strong>
-            <small>Last {NOTICE_DAYS} days</small>
-          </div>
-          {notices.length === 0 ? (
-            <div className="notif-empty">
-              <Icon name="bell" size={28} />
-              <strong>You're all caught up</strong>
-              <p>New orders, cancellations and rider updates will show up here.</p>
-            </div>
-          ) : (
-            <ul className="notif-list">
-              {notices.map((n) => (
-                <li key={n.id}>
-                  <button className={time(n.at) > freshSince ? "fresh" : ""} onClick={() => pick(n)}>
-                    <span className={`notif-icon ${n.tone}`}>
-                      <Icon name={n.icon} size={17} />
-                    </span>
-                    <span className="notif-text">
-                      <strong>{n.title}</strong>
-                      <small>{n.text}</small>
-                      <time dateTime={n.at}>{timeAgo(n.at)}</time>
-                    </span>
-                  </button>
-                </li>
-              ))}
-            </ul>
-          )}
-          <button
-            className="notif-foot"
-            onClick={() => {
-              close();
-              onGo("Orders");
-            }}
-          >
-            Go to all orders
-          </button>
-        </section>
-      )}
-    </div>
-  );
 }
 
 // ------------------------------------------------------------------ dashboard
@@ -1733,15 +1597,6 @@ function AdminCustomers({
 }
 
 // ------------------------------------------------------------------ chatbot
-
-const timeAgo = (iso: string) => {
-  const minutes = Math.max(0, Math.round((Date.now() - new Date(iso).getTime()) / 60000));
-  if (minutes < 1) return "just now";
-  if (minutes < 60) return `${minutes} min ago`;
-  const hours = Math.round(minutes / 60);
-  if (hours < 24) return `${hours} h ago`;
-  return formatDateTime(iso);
-};
 
 function AdminChatbot({
   notify,

@@ -496,6 +496,31 @@ a.button {
   font-size: var(--text-xs);
   font-weight: 500;
 }
+/* Municipality and province: fixed to Mamburao, Occidental Mindoro, shown but not editable. */
+.locked-field {
+  position: relative;
+  display: block;
+}
+.field-grid .locked-field input {
+  padding-right: 42px;
+  border-style: dashed;
+  background: var(--blush);
+  color: var(--ink);
+  font-weight: 600;
+  cursor: default;
+}
+.field-grid .locked-field input:focus {
+  border-color: var(--line);
+  box-shadow: none;
+}
+.locked-field svg {
+  position: absolute;
+  top: 50%;
+  right: 14px;
+  color: var(--muted);
+  transform: translateY(-50%);
+  pointer-events: none;
+}
 
 /* ------------------------------------------------------------ shared order views */
 .live-map {

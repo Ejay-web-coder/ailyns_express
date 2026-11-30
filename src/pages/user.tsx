@@ -1,4 +1,4 @@
-import { FormEvent, useCallback, useEffect, useRef, useState } from "react";
+import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   CartItem,
   FALLBACK_IMAGE,
@@ -53,7 +53,9 @@ import { ProductReviews, RateOrderCard, ReviewModal, RiderRatingTag } from "../c
 import { canReview, countLabel } from "../lib/reviews";
 import { paymentLabel, paymentState } from "../lib/gcash";
 import { LocationPicker } from "../components/Maps";
+import { Notice, NotificationBell } from "../components/NotificationBell";
 import { LatLng, geocodeOrderAddress, toLatLng, useGeocodedAddress, useStoreSettings } from "../lib/geo";
+import { OUTSIDE_MAMBURAO, inMamburao } from "../lib/serviceArea";
 import {
   BARANGAYS,
   DELIVERY_CITY,
@@ -90,13 +92,29 @@ const deliverToLabel = (a: SavedAddress) => {
 };
 
 /**
- * The delivery address fields: a barangay (required) and the street (optional). There's no city or
- * province to fill in because Ailyn's only delivers within Mamburao, Occidental Mindoro.
+ * The delivery address fields: the municipality and province (fixed to Mamburao, Occidental Mindoro,
+ * the only place Ailyn's delivers), a barangay (required) and the street (optional). The fixed
+ * fields have no `name`, so nothing typed into a form can change them: orders always use the
+ * DELIVERY_CITY / DELIVERY_PROVINCE constants.
  */
 function AddressFields({ address, onChange }: { address: string; onChange?: () => void }) {
   const { street, barangay } = splitAddress(address);
   return (
     <>
+      <label>
+        Municipality
+        <span className="locked-field" title="We only deliver within Mamburao">
+          <input value={DELIVERY_CITY} readOnly aria-readonly="true" tabIndex={-1} />
+          <Icon name="lock" size={16} />
+        </span>
+      </label>
+      <label>
+        Province
+        <span className="locked-field" title="We only deliver within Occidental Mindoro">
+          <input value={DELIVERY_PROVINCE} readOnly aria-readonly="true" tabIndex={-1} />
+          <Icon name="lock" size={16} />
+        </span>
+      </label>
       <label>
         Barangay
         <select name="barangay" defaultValue={barangay} required onChange={onChange}>
@@ -170,7 +188,6 @@ export function CustomerApp({
   const [chatOpen, setChatOpen] = useState(false);
   const [search, setSearch] = useState("");
   const [activeCategory, setActiveCategory] = useState("All");
-  const [dialog, setDialog] = useState<{ title: string; message: string } | null>(null);
   // Vouchers running today (RLS hides coupons and other days). null: vouchers aren't set up yet.
   const [vouchers, setVouchers] = useState<Voucher[] | null>(null);
   // The saved address lives on the profile (all devices); localStorage is only a fallback.
@@ -206,9 +223,13 @@ export function CustomerApp({
   // Price, stock and visibility changes made by the store show up without a reload.
   useRealtime("customer-catalog", [{ table: "products" }], loadProducts);
 
+  const [ordersLoaded, setOrdersLoaded] = useState(false);
   const loadOrders = useCallback(() => {
     fetchOrders({ customerId: profile.id })
-      .then(setOrders)
+      .then((list) => {
+        setOrders(list);
+        setOrdersLoaded(true);
+      })
       .catch((e) => notify(errorMessage(e), "error"));
   }, [profile.id, notify]);
   useEffect(loadOrders, [loadOrders]);
@@ -258,7 +279,6 @@ export function CustomerApp({
     window.scrollTo({ top: 0, behavior: "smooth" });
   };
 
-  const openDialog = (title: string, message: string) => setDialog({ title, message });
 
   const addToCart = (product: Product, goToCart = false, amount = 1) => {
     const inCart = cart.find((item) => item.id === product.id)?.quantity ?? 0;
@@ -298,6 +318,23 @@ export function CustomerApp({
   };
 
   const activeOrders = orders.filter((o) => activeStatuses.includes(o.status));
+
+  // Bell notifications: the store approved an order, and an order left with a rider.
+  const notices = useMemo(() => customerNotices(orders), [orders]);
+  // While the app is open, a new one also pops up as a toast. What was already there when the
+  // orders first loaded only counts as unread on the bell.
+  const announced = useRef<Set<string> | null>(null);
+  useEffect(() => {
+    if (!ordersLoaded) return;
+    if (!announced.current) {
+      announced.current = new Set(notices.map((n) => n.id));
+      return;
+    }
+    const fresh = notices.filter((n) => !announced.current!.has(n.id));
+    fresh.forEach((n) => announced.current!.add(n.id));
+    if (fresh.length) notify(fresh[0].title, "info");
+  }, [notices, ordersLoaded, notify]);
+
   // Product details follow the live catalog (stock, price) instead of a stale snapshot.
   const liveSelected = selected ? (products.find((p) => p.id === selected.id) ?? selected) : null;
 
@@ -321,12 +358,8 @@ export function CustomerApp({
         profile={profile}
         city={deliverToLabel(address)}
         onChat={() => setChatOpen(true)}
-        onNotifications={() =>
-          activeOrders.length
-            ? track(activeOrders[0].id)
-            : openDialog("Notifications", "You're all caught up. Order updates will appear here.")
-        }
-        activeCount={activeOrders.length}
+        notices={notices}
+        onTrack={track}
       >
         {productsLoading && ["home", "food", "grocery"].includes(page) ? (
           <Spinner label="Loading the menu" />
@@ -440,11 +473,56 @@ export function CustomerApp({
           }}
         />
       )}
-      {dialog && (
-        <InfoModal title={dialog.title} message={dialog.message} onClose={() => setDialog(null)} />
-      )}
     </>
   );
+}
+
+// ------------------------------------------------------------------ notifications
+
+const NOTICE_DAYS = 7;
+const NOTICE_LIMIT = 40;
+const DAY_MS = 24 * 60 * 60 * 1000;
+// Leaving "pending" for any of these means the store approved the order.
+const approvedStatuses: Order["status"][] = ["confirmed", "preparing", "ready"];
+
+/**
+ * What a customer is told about, from the last week of their orders: the store approved an
+ * order, and the order is out for delivery. Each happens once per order, so each order gives at
+ * most one notice of each kind (the first time the order reached that step).
+ */
+function customerNotices(orders: Order[]): Notice[] {
+  const since = Date.now() - NOTICE_DAYS * DAY_MS;
+  const recent = (iso: string) => new Date(iso).getTime() >= since;
+  const list: Notice[] = [];
+  for (const order of orders) {
+    const events = [...(order.order_events ?? [])].sort((a, b) => a.created_at.localeCompare(b.created_at));
+    const approved = events.find((e) => approvedStatuses.includes(e.status));
+    const onTheWay = events.find((e) => e.status === "out_for_delivery");
+    const code = `#${order.code}`;
+    if (approved && recent(approved.created_at)) {
+      list.push({
+        id: `approved-${order.id}`,
+        at: approved.created_at,
+        icon: "check",
+        tone: "good",
+        title: `Order ${code} approved`,
+        text: "The store confirmed your order and is getting it ready.",
+        orderId: order.id,
+      });
+    }
+    if (onTheWay && recent(onTheWay.created_at)) {
+      list.push({
+        id: `out-${order.id}`,
+        at: onTheWay.created_at,
+        icon: "bike",
+        tone: "info",
+        title: `Order ${code} is out for delivery`,
+        text: "Your rider is on the way. Tap to follow it live.",
+        orderId: order.id,
+      });
+    }
+  }
+  return list.sort((a, b) => b.at.localeCompare(a.at)).slice(0, NOTICE_LIMIT);
 }
 
 // ------------------------------------------------------------------ shell
@@ -456,8 +534,8 @@ export function CustomerShell({
   profile,
   city,
   onChat,
-  onNotifications,
-  activeCount,
+  notices,
+  onTrack,
   children,
 }: {
   page: Page;
@@ -466,8 +544,8 @@ export function CustomerShell({
   profile: Profile;
   city: string;
   onChat: () => void;
-  onNotifications: () => void;
-  activeCount: number;
+  notices: Notice[];
+  onTrack: (orderId: string) => void;
   children: React.ReactNode;
 }) {
   const nav = [
@@ -501,10 +579,14 @@ export function CustomerShell({
           ))}
         </nav>
         <div className="header-actions">
-          <button aria-label="Order updates" onClick={onNotifications}>
-            <Icon name="bell" />
-            {activeCount > 0 && <span>{activeCount}</span>}
-          </button>
+          <NotificationBell
+            notices={notices}
+            seenKey={`ae_customer_notices_seen_${profile.id}`}
+            onPick={(n) => n.orderId && onTrack(n.orderId)}
+            subtitle={`Last ${NOTICE_DAYS} days`}
+            emptyText="We'll tell you here when the store approves your order and when it's out for delivery."
+            footer={{ label: "See all my orders", onClick: () => navigate("orders") }}
+          />
           <button className="header-cart" aria-label="Shopping cart" onClick={() => navigate("cart")}>
             <Icon name="cart" />
             {cartCount > 0 && <span>{cartCount}</span>}
@@ -1210,7 +1292,9 @@ export function Checkout({
   // Nothing is looked up until a barangay is chosen; the street alone isn't enough.
   const hasTypedAddress = !!barangayOf(typed.address);
   const looked = useGeocodedAddress(hasTypedAddress ? typed : null);
-  const dropPoint: LatLng | null = pin ?? looked.point;
+  // A map search that lands outside Mamburao doesn't count as finding the address.
+  const lookedPoint = looked.point && inMamburao(looked.point) ? looked.point : null;
+  const dropPoint: LatLng | null = pin ?? lookedPoint;
   const quote = useDeliveryQuote(dropPoint);
   const fee = quote.status === "ready" || quote.status === "flat" ? quote.fee : null;
 
@@ -1308,6 +1392,11 @@ export function Checkout({
     };
     setError("");
     setNotice("");
+    // The map refuses pins outside Mamburao; this is the last check before the order goes out.
+    if (pin && !inMamburao(pin)) {
+      setError(OUTSIDE_MAMBURAO);
+      return;
+    }
     // Never place an order on a fee the customer hasn't seen.
     if (!pin && syncTyped()) {
       setNotice("We updated the delivery fee for your address. Check it, then place your order.");
@@ -1332,8 +1421,8 @@ export function Checkout({
     }
     const dropOff: DropOff | null = pin
       ? { lat: pin.lat, lng: pin.lng, pinned: true, roadKm: quote.status === "ready" ? quote.roadKm : null }
-      : quote.status === "ready" && looked.point
-        ? { lat: looked.point.lat, lng: looked.point.lng, pinned: false, roadKm: quote.roadKm }
+      : quote.status === "ready" && lookedPoint
+        ? { lat: lookedPoint.lat, lng: lookedPoint.lng, pinned: false, roadKm: quote.roadKm }
         : null;
     setBusy(true);
     try {
@@ -1408,7 +1497,7 @@ export function Checkout({
                     <strong>Drop-off pin</strong>
                     <small>
                       Your rider gets the exact spot, the live map draws the route to it, and the delivery fee is
-                      worked out from it.
+                      worked out from it. The pin has to be inside Mamburao.
                     </small>
                   </div>
                   {picking ? (
@@ -1468,7 +1557,7 @@ export function Checkout({
               ? `${formatKm(quote.km)} from Ailyn's ${
                   pin
                     ? "to your pin"
-                    : looked.point?.approximate
+                    : lookedPoint?.approximate
                       ? "(estimated from your barangay: pin your location for the exact fee)"
                       : "to your address"
                 } · ${describeFeeRule(quote.rule)}`
