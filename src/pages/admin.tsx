@@ -56,23 +56,8 @@ import { GcashReviewPanel, GcashSettingsPanel, PaymentTag } from "../components/
 import { cancelOrderQuestion, paymentBlocksConfirm } from "../lib/gcash";
 import { LatLng, refreshStoreLocation, toLatLng, useStoreSettings } from "../lib/geo";
 import { FeeRule, describeFeeRule, feeForKm, feeRule, hasFeeRule } from "../lib/fees";
-import {
-  DAY,
-  LOW_STOCK,
-  PeriodId,
-  busiestHour,
-  change,
-  inRange,
-  isSale,
-  lowStock,
-  periodRange,
-  previousRange,
-  productSales,
-  salesBuckets,
-  summarize,
-} from "../lib/sales";
-import { voucherState } from "../lib/vouchers";
-import { AdminReports, SalesChart } from "./admin-reports";
+import { DAY, LOW_STOCK, inRange, isSale, lowStock, periodRange, productSales } from "../lib/sales";
+import { AdminReports } from "./admin-reports";
 import { AdminVouchers } from "./admin-vouchers";
 import { AdminReviews } from "./admin-reviews";
 import { OrderReviewSummary, RiderRatingTag } from "../components/Reviews";
@@ -247,7 +232,6 @@ export function AdminApp({
               products={products}
               customers={customers}
               riders={riders}
-              vouchers={vouchers}
               profileById={profileById}
               setSection={go}
               showLowStock={() => {
@@ -296,7 +280,9 @@ export function AdminApp({
               products={products}
               customers={customers}
               riders={riders}
+              vouchers={vouchers}
               profileById={profileById}
+              setSection={go}
               downloadOrders={(list, name) => downloadOrdersCsv(list, profileById, name)}
               notify={notify}
             />
@@ -573,13 +559,6 @@ function NotificationBell({
 
 const revenueOf = (orders: Order[]) => orders.filter(isSale).reduce((sum, o) => sum + Number(o.total), 0);
 
-const dashRanges: [PeriodId, string, string][] = [
-  ["today", "Today", "today"],
-  ["7d", "7 days", "last 7 days"],
-  ["30d", "30 days", "last 30 days"],
-  ["12m", "12 months", "last 12 months"],
-];
-
 /** Stock count with a Save button, for restocking right from a list. */
 function StockEditor({
   product,
@@ -637,13 +616,13 @@ function StockBadge({ stock }: { stock: number }) {
   return null;
 }
 
+/** Today's operations at a glance. Sales numbers live in Sales & Reports. */
 function AdminDashboard({
   profile,
   orders,
   products,
   customers,
   riders,
-  vouchers,
   profileById,
   setSection,
   showLowStock,
@@ -655,66 +634,37 @@ function AdminDashboard({
   products: Product[];
   customers: Profile[];
   riders: Profile[];
-  vouchers: Voucher[] | null | undefined;
   profileById: Map<string, Profile>;
   setSection: (s: string) => void;
   showLowStock: () => void;
   reloadProducts: () => Promise<unknown>;
   notify: Notify;
 }) {
-  const [rangeId, setRangeId] = useState<PeriodId>("7d");
-  const [bestType, setBestType] = useState<"all" | Product["type"]>("all");
-  const rangeLabel = dashRanges.find(([id]) => id === rangeId)?.[2] ?? "";
-
-  const range = useMemo(() => periodRange(rangeId), [rangeId]);
-  const scoped = useMemo(() => inRange(orders, range), [orders, range]);
-  const s = useMemo(() => summarize(scoped), [scoped]);
-  const prev = useMemo(() => summarize(inRange(orders, previousRange(range))), [orders, range]);
-  // The summary compares today with the chosen period (or with yesterday when that is today).
-  const today = useMemo(() => inRange(orders, periodRange("today")), [orders]);
-  const other = useMemo(
-    () => (rangeId === "today" ? inRange(orders, periodRange("yesterday")) : scoped),
-    [orders, scoped, rangeId],
-  );
-  const sToday = useMemo(() => summarize(today), [today]);
-  const sOther = useMemo(() => summarize(other), [other]);
-  const sold = useMemo(() => productSales(scoped, products), [scoped, products]);
+  // How fast each low-stock product moves, to help decide how much to restock.
   const sold30 = useMemo(
     () => new Map(productSales(inRange(orders, periodRange("30d")), products).map((r) => [r.productId, r.qty])),
     [orders, products],
   );
-  const buckets = useMemo(() => salesBuckets(scoped, products, range), [scoped, products, range]);
   const low = useMemo(() => lowStock(products), [products]);
-  const peak = useMemo(() => busiestHour(scoped), [scoped]);
 
   const approved = riders.filter((r) => r.rider_approved);
   const available = approved.filter((r) => r.rider_online);
   const pending = orders.filter((o) => o.status === "pending").length;
   const needsRider = orders.filter((o) => !o.rider_id && ["confirmed", "preparing", "ready"].includes(o.status));
+  const week = periodRange("7d");
   const newCustomers = customers.filter((c) => {
     const t = new Date(c.created_at).getTime();
-    return t >= range.start && t < range.end;
+    return t >= week.start && t < week.end;
   }).length;
-  const best = sold.filter((r) => bestType === "all" || r.type === bestType).slice(0, 5);
-  const voucherUses = new Map<number, number>();
-  for (const o of orders) {
-    if (o.voucher_id != null && isSale(o)) voucherUses.set(o.voucher_id, (voucherUses.get(o.voucher_id) ?? 0) + 1);
-  }
-  const running = (vouchers ?? []).filter((v) => voucherState(v, voucherUses.get(v.id) ?? 0) === "running");
   const outCount = low.filter((p) => p.stock === 0).length;
-  const vs = (now: number, before: number) => {
-    const c = change(now, before);
-    return c ? `${c} vs previous ${rangeId === "today" ? "day" : "period"}` : `Same as previous ${rangeId === "today" ? "day" : "period"}`;
-  };
 
-  const stats: { value: string; label: string; detail: string; icon: string; down?: boolean; go?: () => void }[] = [
-    { value: money(s.sales), label: "Sales", detail: vs(s.sales, prev.sales), icon: "report", down: s.sales < prev.sales },
-    { value: String(s.paid), label: "Orders", detail: vs(s.paid, prev.paid), icon: "orders", down: s.paid < prev.paid },
+  const stats: { value: string; label: string; detail: string; icon: string; down?: boolean; go: () => void }[] = [
     {
       value: String(customers.length),
       label: "Customers",
-      detail: newCustomers ? `${newCustomers} new · ${rangeLabel}` : "Registered",
+      detail: newCustomers ? `${newCustomers} new · last 7 days` : "Registered",
       icon: "customers",
+      go: () => setSection("Customers"),
     },
     {
       value: `${available.length}/${approved.length}`,
@@ -741,19 +691,6 @@ function AdminDashboard({
     },
   ];
 
-  const summaryRows: [string, (x: ReturnType<typeof summarize>) => string][] = [
-    ["Net sales", (x) => money(x.sales)],
-    ["Orders", (x) => String(x.paid)],
-    ["Delivered", (x) => String(x.delivered)],
-    ["In progress", (x) => String(x.inProgress)],
-    ["Cancelled", (x) => String(x.cancelled)],
-    ["Items sold", (x) => String(x.itemsSold)],
-    ["Average order", (x) => money(x.avgOrder)],
-    ["Delivery fees", (x) => money(x.deliveryFees)],
-    ["Discounts given", (x) => (x.discounts ? `−${money(x.discounts)}` : money(0))],
-  ];
-  const otherTitle = rangeId === "today" ? "Yesterday" : dashRanges.find(([id]) => id === rangeId)?.[1] ?? "";
-
   return (
     <>
       <div className="admin-welcome">
@@ -763,38 +700,20 @@ function AdminDashboard({
           </h2>
           <p>Here's what's happening with Ailyn's Express right now.</p>
         </div>
-        <div className="date-filter">
-          {dashRanges.map(([id, text]) => (
-            <button key={id} className={rangeId === id ? "active" : ""} onClick={() => setRangeId(id)}>
-              {text}
-            </button>
-          ))}
-        </div>
       </div>
-      <div className="stats-grid">
-        {stats.map(({ value, label, detail, icon, down, go }) => {
-          const body = (
-            <>
-              <span>
-                <Icon name={icon} />
-              </span>
-              <div>
-                <small>{label}</small>
-                <strong>{value}</strong>
-                <em className={down ? "down" : ""}>{detail}</em>
-              </div>
-            </>
-          );
-          return go ? (
-            <button className={`stat-card clickable ${label === "Low stock" && low.length ? "alert" : ""}`} key={label} onClick={go}>
-              {body}
-            </button>
-          ) : (
-            <div className="stat-card" key={label}>
-              {body}
+      <div className="stats-grid four">
+        {stats.map(({ value, label, detail, icon, down, go }) => (
+          <button className={`stat-card clickable ${label === "Low stock" && low.length ? "alert" : ""}`} key={label} onClick={go}>
+            <span>
+              <Icon name={icon} />
+            </span>
+            <div>
+              <small>{label}</small>
+              <strong>{value}</strong>
+              <em className={down ? "down" : ""}>{detail}</em>
             </div>
-          );
-        })}
+          </button>
+        ))}
       </div>
       {needsRider.length > 0 && (
         <div className="inventory-alert dispatch-alert">
@@ -808,188 +727,6 @@ function AdminDashboard({
           <button onClick={() => setSection("Orders")}>Dispatch</button>
         </div>
       )}
-
-      <div className="admin-grid-main">
-        <section className="panel sales-panel summary-panel">
-          <div className="panel-title">
-            <div>
-              <h3>Summary</h3>
-              <p>
-                Today vs {rangeId === "today" ? "yesterday" : `the ${rangeLabel}`}
-              </p>
-            </div>
-            <button onClick={() => setSection("Sales & Reports")}>Full report</button>
-          </div>
-          <table className="summary-table">
-            <thead>
-              <tr>
-                <th />
-                <th>Today</th>
-                <th>{otherTitle}</th>
-              </tr>
-            </thead>
-            <tbody>
-              {summaryRows.map(([label, value]) => (
-                <tr key={label}>
-                  <th scope="row">{label}</th>
-                  <td>{value(sToday)}</td>
-                  <td>{value(sOther)}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-          <ul className="summary-notes">
-            <li>
-              <Icon name="food" size={16} />
-              {sold[0] ? (
-                <span>
-                  Top seller ({rangeLabel}): <b>{sold[0].name}</b>, {sold[0].qty} sold
-                </span>
-              ) : (
-                <span>No sales in the {rangeLabel} yet</span>
-              )}
-            </li>
-            {peak && (
-              <li>
-                <Icon name="clock" size={16} />
-                <span>
-                  Busiest time: <b>{peak.label}</b> ({peak.orders} order{peak.orders === 1 ? "" : "s"})
-                </span>
-              </li>
-            )}
-            <li>
-              <Icon name="ticket" size={16} />
-              {vouchers === null ? (
-                <span>Vouchers aren't switched on yet</span>
-              ) : running.length ? (
-                <span>
-                  Vouchers running: <b>{running.map((v) => v.code).join(", ")}</b>
-                </span>
-              ) : (
-                <span>
-                  No vouchers running.{" "}
-                  <button className="text-link" onClick={() => setSection("Vouchers")}>
-                    Create one
-                  </button>
-                </span>
-              )}
-            </li>
-            <li className={low.length ? "warn" : ""}>
-              <Icon name="stock" size={16} />
-              <span>
-                {low.length
-                  ? `${low.length} product${low.length === 1 ? " is" : "s are"} low on stock${outCount ? `, ${outCount} sold out` : ""}`
-                  : "Every product is well stocked"}
-              </span>
-            </li>
-          </ul>
-        </section>
-
-        <section className={`panel best-panel low-panel ${low.length ? "has-low" : ""}`}>
-          <div className="panel-title">
-            <div>
-              <h3>Low stock</h3>
-              <p>Under {LOW_STOCK} units · restock right here</p>
-            </div>
-            <button onClick={showLowStock}>View in products</button>
-          </div>
-          {low.length === 0 ? (
-            <div className="low-empty">
-              <Icon name="check" size={22} />
-              <p>Every available product has {LOW_STOCK} or more units.</p>
-            </div>
-          ) : (
-            low.slice(0, 7).map((p) => (
-              <div className={`best-item low-item ${p.stock === 0 ? "out" : ""}`} key={p.id}>
-                <img src={p.image || FALLBACK_IMAGE} alt="" onError={imgFallback} />
-                <div>
-                  <strong>{p.name}</strong>
-                  <small>
-                    <StockBadge stock={p.stock} /> {sold30.get(p.id) ? `${sold30.get(p.id)} sold in 30 days` : p.category}
-                  </small>
-                </div>
-                <StockEditor product={p} reload={reloadProducts} notify={notify} />
-              </div>
-            ))
-          )}
-          {low.length > 7 && (
-            <button className="show-more" onClick={showLowStock}>
-              +{low.length - 7} more low-stock products
-            </button>
-          )}
-        </section>
-      </div>
-
-      <div className="admin-grid-main">
-        <section className="panel sales-panel">
-          <div className="panel-title">
-            <div>
-              <h3>Sales overview</h3>
-              <p>Item sales by type · {rangeLabel}</p>
-            </div>
-            <strong>
-              {money(s.sales)} <small>net sales</small>
-            </strong>
-          </div>
-          <SalesChart buckets={buckets} />
-          <div className="chart-legend">
-            <span>
-              <i />
-              Meals
-            </span>
-            <span>
-              <i />
-              Products
-            </span>
-          </div>
-        </section>
-        <section className="panel best-panel">
-          <div className="panel-title">
-            <div>
-              <h3>Best sellers</h3>
-              <p>By units sold · {rangeLabel}</p>
-            </div>
-            <button onClick={() => setSection("Sales & Reports")}>All sales</button>
-          </div>
-          <div className="date-filter type-filter">
-            {(
-              [
-                ["all", "All"],
-                ["food", "Meals"],
-                ["grocery", "Products"],
-              ] as const
-            ).map(([id, text]) => (
-              <button key={id} className={bestType === id ? "active" : ""} onClick={() => setBestType(id)}>
-                {text}
-              </button>
-            ))}
-          </div>
-          {best.length === 0 ? (
-            <p className="muted small-note">
-              {sold.length ? `No ${bestType === "food" ? "meals" : "products"} sold in the ${rangeLabel}.` : `No sales in the ${rangeLabel} yet.`}
-            </p>
-          ) : (
-            best.map((r, i) => {
-              const stock = r.product?.stock;
-              const isLow = stock != null && r.product?.active !== false && stock < LOW_STOCK;
-              return (
-                <div className={`best-item ${isLow ? "low-item" : ""} ${stock === 0 ? "out" : ""}`} key={r.key}>
-                  <b>{i + 1}</b>
-                  <img src={r.image || FALLBACK_IMAGE} alt="" onError={imgFallback} />
-                  <div>
-                    <strong>{r.name}</strong>
-                    <small>
-                      {r.qty} sold · {money(r.revenue)}
-                      {r.type ? ` · ${r.type === "food" ? "Meal" : "Product"}` : ""}
-                    </small>
-                  </div>
-                  {isLow ? <StockBadge stock={stock} /> : <span>{r.product ? money(r.product.price) : "—"}</span>}
-                </div>
-              );
-            })
-          )}
-        </section>
-      </div>
 
       <div className="admin-grid-main">
         <section className="panel recent-orders">
@@ -1036,6 +773,42 @@ function AdminDashboard({
           )}
         </section>
       </div>
+
+      <section className={`panel best-panel low-panel wide ${low.length ? "has-low" : ""}`}>
+        <div className="panel-title">
+          <div>
+            <h3>Low stock</h3>
+            <p>Under {LOW_STOCK} units · restock right here</p>
+          </div>
+          <button onClick={showLowStock}>View in products</button>
+        </div>
+        {low.length === 0 ? (
+          <div className="low-empty">
+            <Icon name="check" size={22} />
+            <p>Every available product has {LOW_STOCK} or more units.</p>
+          </div>
+        ) : (
+          <div className="low-list">
+            {low.slice(0, 8).map((p) => (
+              <div className={`best-item low-item ${p.stock === 0 ? "out" : ""}`} key={p.id}>
+                <img src={p.image || FALLBACK_IMAGE} alt="" onError={imgFallback} />
+                <div>
+                  <strong>{p.name}</strong>
+                  <small>
+                    <StockBadge stock={p.stock} /> {sold30.get(p.id) ? `${sold30.get(p.id)} sold in 30 days` : p.category}
+                  </small>
+                </div>
+                <StockEditor product={p} reload={reloadProducts} notify={notify} />
+              </div>
+            ))}
+          </div>
+        )}
+        {low.length > 8 && (
+          <button className="show-more" onClick={showLowStock}>
+            +{low.length - 8} more low-stock products
+          </button>
+        )}
+      </section>
     </>
   );
 }

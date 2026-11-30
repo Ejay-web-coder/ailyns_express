@@ -1,16 +1,18 @@
 import { useMemo, useState } from "react";
 import { FALLBACK_IMAGE, Icon, Notify, Product, imgFallback, money } from "../shared";
-import { statusLabel, type Order, type Profile } from "../lib/types";
+import { statusLabel, type Order, type Profile, type Voucher } from "../lib/types";
 import {
   Bucket,
   LOW_STOCK,
   PeriodId,
+  Summary,
   busiestHour,
   categorySales,
   change,
   dayKey,
   formatRange,
   inRange,
+  isSale,
   periodRange,
   periods,
   previousRange,
@@ -22,8 +24,21 @@ import {
   topCustomers,
   voucherUses,
 } from "../lib/sales";
+import { voucherState } from "../lib/vouchers";
 
-export function SalesChart({ buckets }: { buckets: Bucket[] }) {
+const summaryRows: [string, (x: Summary) => string][] = [
+  ["Net sales", (x) => money(x.sales)],
+  ["Orders", (x) => String(x.paid)],
+  ["Delivered", (x) => String(x.delivered)],
+  ["In progress", (x) => String(x.inProgress)],
+  ["Cancelled", (x) => String(x.cancelled)],
+  ["Items sold", (x) => String(x.itemsSold)],
+  ["Average order", (x) => money(x.avgOrder)],
+  ["Delivery fees", (x) => money(x.deliveryFees)],
+  ["Discounts given", (x) => (x.discounts ? `−${money(x.discounts)}` : money(0))],
+];
+
+function SalesChart({ buckets }: { buckets: Bucket[] }) {
   const max = Math.max(1, ...buckets.map((b) => Math.max(b.food, b.grocery)));
   return (
     <div className="bar-chart">
@@ -72,7 +87,9 @@ export function AdminReports({
   products,
   customers,
   riders,
+  vouchers,
   profileById,
+  setSection,
   downloadOrders,
   notify,
 }: {
@@ -80,7 +97,10 @@ export function AdminReports({
   products: Product[];
   customers: Profile[];
   riders: Profile[];
+  /** undefined while loading, null when the vouchers migration isn't applied yet. */
+  vouchers: Voucher[] | null | undefined;
   profileById: Map<string, Profile>;
+  setSection: (s: string) => void;
   downloadOrders: (orders: Order[], name: string) => void;
   notify: Notify;
 }) {
@@ -99,10 +119,24 @@ export function AdminReports({
   const categories = useMemo(() => categorySales(sold), [sold]);
   const customersTop = useMemo(() => topCustomers(scoped, profileById).slice(0, 8), [scoped, profileById]);
   const ridersTop = useMemo(() => riderPerformance(scoped, riders), [scoped, riders]);
-  const vouchers = useMemo(() => voucherUses(scoped), [scoped]);
+  const usedCodes = useMemo(() => voucherUses(scoped), [scoped]);
   const peak = useMemo(() => busiestHour(scoped), [scoped]);
+  // Today next to the chosen period, or next to yesterday when the period is today.
+  const sToday = useMemo(() => summarize(inRange(orders, periodRange("today"))), [orders]);
+  const sOther = useMemo(
+    () => (period === "today" ? summarize(inRange(orders, periodRange("yesterday"))) : s),
+    [orders, period, s],
+  );
+  const running = useMemo(() => {
+    const uses = new Map<number, number>();
+    for (const o of orders) {
+      if (o.voucher_id != null && isSale(o)) uses.set(o.voucher_id, (uses.get(o.voucher_id) ?? 0) + 1);
+    }
+    return (vouchers ?? []).filter((v) => voucherState(v, uses.get(v.id) ?? 0) === "running");
+  }, [orders, vouchers]);
 
   const label = periods.find(([id]) => id === period)?.[1] ?? "";
+  const otherTitle = period === "today" ? "Yesterday" : period === "custom" ? "Selected dates" : label;
   const rangeText = formatRange(range);
   const fileName = (what: string) => `${what}-${dayKey(range.start)}-to-${dayKey(range.end - 1)}`;
   const newCustomers = customers.filter((c) => {
@@ -183,6 +217,98 @@ export function AdminReports({
         ))}
       </div>
 
+      <div className="reports-grid even">
+        <section className="panel summary-panel">
+          <div className="panel-title">
+            <div>
+              <h3>Summary</h3>
+              <p>Today vs {period === "today" ? "yesterday" : period === "custom" ? "the selected dates" : label.toLowerCase()}</p>
+            </div>
+          </div>
+          <table className="summary-table">
+            <thead>
+              <tr>
+                <th />
+                <th>Today</th>
+                <th>{otherTitle}</th>
+              </tr>
+            </thead>
+            <tbody>
+              {summaryRows.map(([row, value]) => (
+                <tr key={row}>
+                  <th scope="row">{row}</th>
+                  <td>{value(sToday)}</td>
+                  <td>{value(sOther)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </section>
+        <section className="panel">
+          <div className="panel-title">
+            <div>
+              <h3>Highlights</h3>
+              <p>
+                {label} · {rangeText}
+              </p>
+            </div>
+          </div>
+          <ul className="summary-notes">
+            <li>
+              <Icon name="food" size={16} />
+              {sold[0] ? (
+                <span>
+                  Top seller: <b>{sold[0].name}</b>, {sold[0].qty} sold · {money(sold[0].revenue)}
+                </span>
+              ) : (
+                <span>No sales in this period yet</span>
+              )}
+            </li>
+            <li>
+              <Icon name="clock" size={16} />
+              {peak ? (
+                <span>
+                  Busiest time: <b>{peak.label}</b> ({peak.orders} order{peak.orders === 1 ? "" : "s"})
+                </span>
+              ) : (
+                <span>No orders in this period yet</span>
+              )}
+            </li>
+            <li>
+              <Icon name="customers" size={16} />
+              <span>
+                {newCustomers ? (
+                  <>
+                    <b>{newCustomers}</b> new customer{newCustomers === 1 ? "" : "s"} signed up
+                  </>
+                ) : (
+                  "No new customers signed up"
+                )}
+              </span>
+            </li>
+            {vouchers !== undefined && (
+              <li>
+                <Icon name="ticket" size={16} />
+                {vouchers === null ? (
+                  <span>Vouchers aren't switched on yet</span>
+                ) : running.length ? (
+                  <span>
+                    Vouchers running now: <b>{running.map((v) => v.code).join(", ")}</b>
+                  </span>
+                ) : (
+                  <span>
+                    No vouchers running.{" "}
+                    <button className="text-link" onClick={() => setSection("Vouchers")}>
+                      Create one
+                    </button>
+                  </span>
+                )}
+              </li>
+            )}
+          </ul>
+        </section>
+      </div>
+
       <div className="reports-grid">
         <section className="panel">
           <div className="panel-title">
@@ -228,11 +354,6 @@ export function AdminReports({
               <i />
               Products <strong>{100 - foodPct}%</strong>
             </span>
-            <small className="muted">
-              {peak ? `Busiest time: ${peak.label} (${peak.orders} order${peak.orders === 1 ? "" : "s"})` : ""}
-              {peak && newCustomers ? " · " : ""}
-              {newCustomers ? `${newCustomers} new customer${newCustomers === 1 ? "" : "s"}` : ""}
-            </small>
           </div>
         </section>
       </div>
@@ -495,10 +616,10 @@ export function AdminReports({
               <p>Orders and discounts per code</p>
             </div>
           </div>
-          {vouchers.length === 0 ? (
+          {usedCodes.length === 0 ? (
             <p className="muted small-note">No vouchers used in this period.</p>
           ) : (
-            vouchers.map((v) => (
+            usedCodes.map((v) => (
               <div className="faq-item" key={v.code}>
                 <b>
                   <Icon name="ticket" size={13} />
