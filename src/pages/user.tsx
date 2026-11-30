@@ -61,8 +61,10 @@ import {
   DELIVERY_CITY,
   DELIVERY_PROVINCE,
   DeliveryAddress,
+  MUNICIPALITIES,
   barangayOf,
   mamburaoAddress,
+  municipalityError,
   splitAddress,
 } from "../lib/address";
 import { describeFeeRule, feeRule, formatKm, hasFeeRule, useDeliveryQuote } from "../lib/fees";
@@ -92,28 +94,37 @@ const deliverToLabel = (a: SavedAddress) => {
 };
 
 /**
- * The delivery address fields: the municipality and province (fixed to Mamburao, Occidental Mindoro,
- * the only place Ailyn's delivers), a barangay (required) and the street (optional). The fixed
- * fields have no `name`, so nothing typed into a form can change them: orders always use the
- * DELIVERY_CITY / DELIVERY_PROVINCE constants.
+ * The delivery address fields: the municipality (starts on Mamburao, the only place Ailyn's
+ * delivers; any other choice is refused when the form is sent, see `municipalityError`), a barangay
+ * (required) and the street (optional). Orders always use the DELIVERY_CITY / DELIVERY_PROVINCE
+ * constants.
  */
 function AddressFields({ address, onChange }: { address: string; onChange?: () => void }) {
   const { street, barangay } = splitAddress(address);
+  const [municipality, setMunicipality] = useState<string>(DELIVERY_CITY);
+  const outside = municipalityError(municipality);
   return (
     <>
       <label>
         Municipality
-        <span className="locked-field" title="We only deliver within Mamburao">
-          <input value={DELIVERY_CITY} readOnly aria-readonly="true" tabIndex={-1} />
-          <Icon name="lock" size={16} />
-        </span>
-      </label>
-      <label>
-        Province
-        <span className="locked-field" title="We only deliver within Occidental Mindoro">
-          <input value={DELIVERY_PROVINCE} readOnly aria-readonly="true" tabIndex={-1} />
-          <Icon name="lock" size={16} />
-        </span>
+        <select
+          name="municipality"
+          value={municipality}
+          onChange={(e) => setMunicipality(e.target.value)}
+          aria-invalid={outside ? true : undefined}
+          aria-describedby={outside ? "municipality-warning" : undefined}
+        >
+          {MUNICIPALITIES.map((m) => (
+            <option key={m} value={m}>
+              {m}
+            </option>
+          ))}
+        </select>
+        {outside && (
+          <small className="field-warning" id="municipality-warning" role="alert">
+            {outside}
+          </small>
+        )}
       </label>
       <label>
         Barangay
@@ -128,7 +139,7 @@ function AddressFields({ address, onChange }: { address: string; onChange?: () =
           ))}
         </select>
       </label>
-      <label>
+      <label className="full-field">
         <span>
           Street and house number <small className="optional-tag">(optional)</small>
         </span>
@@ -1392,6 +1403,11 @@ export function Checkout({
     };
     setError("");
     setNotice("");
+    const outside = municipalityError(String(data.get("municipality") ?? ""));
+    if (outside) {
+      setError(outside);
+      return;
+    }
     // The map refuses pins outside Mamburao; this is the last check before the order goes out.
     if (pin && !inMamburao(pin)) {
       setError(OUTSIDE_MAMBURAO);
@@ -2037,6 +2053,11 @@ export function Account({
   const saveAddress = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     const data = new FormData(e.currentTarget);
+    const outside = municipalityError(String(data.get("municipality") ?? ""));
+    if (outside) {
+      notify(outside, "error");
+      return;
+    }
     setBusy(true);
     try {
       await persistAddress(addressFromForm(data));

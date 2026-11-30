@@ -5,6 +5,27 @@
 export const DELIVERY_CITY = "Mamburao";
 export const DELIVERY_PROVINCE = "Occidental Mindoro";
 
+/** Occidental Mindoro's municipalities, for the address form. Only Mamburao is accepted. */
+export const MUNICIPALITIES = [
+  "Abra de Ilog",
+  "Calintaan",
+  "Looc",
+  "Lubang",
+  "Magsaysay",
+  "Mamburao",
+  "Paluan",
+  "Rizal",
+  "Sablayan",
+  "San Jose",
+  "Santa Cruz",
+] as const;
+
+export const OUTSIDE_MUNICIPALITY = "Sorry, we only deliver within Mamburao for now. Choose Mamburao to continue.";
+
+/** The message to show when the chosen municipality isn't Mamburao, else "". */
+export const municipalityError = (municipality: string | null | undefined) =>
+  (municipality ?? DELIVERY_CITY).trim().toLowerCase() === DELIVERY_CITY.toLowerCase() ? "" : OUTSIDE_MUNICIPALITY;
+
 /** Mamburao's 15 barangays (PSA). */
 export const BARANGAYS = [
   "Balansay",
